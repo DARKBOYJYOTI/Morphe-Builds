@@ -2,7 +2,7 @@ Cricbuzz: 6.24.01
 GooglePhotos: 7.92.0.977185651  
 Music-Morphe (arm64-v8a): 9.35.54  
 Music-Morphe (arm-v7a): 9.35.54  
-Reddit-Morphe: 2026.40.0  
+Reddit-Morphe: 2026.24.0  
 Twitter: 12.46.1-prod.01  
 YouTube-Morphe: 21.35.448  
 
