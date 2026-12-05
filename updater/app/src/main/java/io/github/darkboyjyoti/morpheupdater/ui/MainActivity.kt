@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import io.github.darkboyjyoti.morpheupdater.BuildConfig
 import io.github.darkboyjyoti.morpheupdater.R
 import io.github.darkboyjyoti.morpheupdater.data.DownloadFiles
 import io.github.darkboyjyoti.morpheupdater.data.DownloadPhase
@@ -26,6 +27,9 @@ import io.github.darkboyjyoti.morpheupdater.data.DownloadStore
 import io.github.darkboyjyoti.morpheupdater.data.InstalledApps
 import io.github.darkboyjyoti.morpheupdater.data.Prefs
 import io.github.darkboyjyoti.morpheupdater.data.Release
+import io.github.darkboyjyoti.morpheupdater.data.ReleaseAsset
+import io.github.darkboyjyoti.morpheupdater.data.SelfUpdate
+import io.github.darkboyjyoti.morpheupdater.data.SupportResult
 import io.github.darkboyjyoti.morpheupdater.data.UpdateRepository
 import io.github.darkboyjyoti.morpheupdater.data.UpdateRow
 import io.github.darkboyjyoti.morpheupdater.databinding.ActivityMainBinding
@@ -69,6 +73,7 @@ class MainActivity : AppCompatActivity() {
 
     private var rows: List<UpdateRow> = emptyList()
     private var currentRelease: Release? = null
+    private var selfUpdate: SelfUpdate? = null
     private var loading = false
     private var lastLoadAt = 0L
     private var loadedRepo: String? = null
@@ -121,9 +126,11 @@ class MainActivity : AppCompatActivity() {
         binding.recycler.layoutManager = LinearLayoutManager(this)
         binding.recycler.adapter = adapter
         binding.swipeRefresh.setOnRefreshListener { load(force = true) }
+        binding.selfUpdateButton.setOnClickListener { onSelfUpdateClick() }
 
         DownloadStore.states.observe(this) { states ->
             adapter.setStates(states)
+            renderSelfUpdate()
             if (states.values.any { it.phase == DownloadPhase.DOWNLOADED }) {
                 refreshDownloadedFiles()
             }
@@ -132,6 +139,7 @@ class MainActivity : AppCompatActivity() {
         InstallTracker.packages.observe(this) { packages ->
             installing = packages
             adapter.setInstalling(packages)
+            renderSelfUpdate()
         }
 
         binding.splashLogo.alpha = 0f
@@ -141,7 +149,7 @@ class MainActivity : AppCompatActivity() {
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(420L)
+            .setDuration(260L)
             .setInterpolator(DecelerateInterpolator())
             .start()
 
@@ -153,7 +161,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         maybeRequestNotificationPermission()
-        load(force = false)
+        loadCachedThenRefresh()
         handleInstallExtras(intent)
     }
 
@@ -194,12 +202,130 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadCachedThenRefresh() {
+        lifecycleScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                UpdateRepository.loadCachedRelease(this@MainActivity)
+            }
+            if (cached != null) {
+                val builtRows = withContext(Dispatchers.IO) {
+                    UpdateRepository.buildRows(this@MainActivity, cached)
+                }
+                currentRelease = cached
+                rows = builtRows
+                loadedRepo = Prefs(this@MainActivity).repo
+                render(cached)
+            }
+            hideSplash()
+            load(force = false)
+        }
+    }
+
+    private fun checkForSelfUpdate() {
+        lifecycleScope.launch {
+            val found = runCatching {
+                UpdateRepository.checkSelfUpdate(this@MainActivity, BuildConfig.VERSION_CODE)
+            }.getOrNull()
+            selfUpdate = found
+            renderSelfUpdate()
+        }
+    }
+
+    private fun renderSelfUpdate() {
+        val update = selfUpdate
+        if (update == null || update.versionCode <= BuildConfig.VERSION_CODE.toLong()) {
+            binding.selfUpdateCard.isVisible = false
+            return
+        }
+        binding.selfUpdateCard.isVisible = true
+        binding.selfUpdateDetail.text = getString(R.string.self_update_detail, update.versionName)
+
+        val selfPkg = BuildConfig.APPLICATION_ID
+        val state = DownloadStore.states.value?.get(selfPkg)
+        val isInstalling = selfPkg in installing
+        val downloaded = DownloadFiles.findFor(this, selfPkg, update.versionCode, "updater-latest")
+
+        when {
+            isInstalling -> {
+                binding.selfUpdateButton.setText(R.string.action_installing)
+                binding.selfUpdateButton.isEnabled = false
+            }
+            state?.phase == DownloadPhase.QUEUED -> {
+                binding.selfUpdateButton.setText(R.string.action_queued)
+                binding.selfUpdateButton.isEnabled = false
+            }
+            state?.phase == DownloadPhase.DOWNLOADING -> {
+                binding.selfUpdateButton.text = getString(R.string.action_downloading, state.progress)
+                binding.selfUpdateButton.isEnabled = false
+            }
+            downloaded != null -> {
+                binding.selfUpdateButton.setText(R.string.action_install_now)
+                binding.selfUpdateButton.isEnabled = true
+            }
+            else -> {
+                binding.selfUpdateButton.setText(R.string.action_update)
+                binding.selfUpdateButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun onSelfUpdateClick() {
+        val update = selfUpdate ?: return
+        val selfPkg = BuildConfig.APPLICATION_ID
+        val downloaded = DownloadFiles.findFor(this, selfPkg, update.versionCode, "updater-latest")
+        if (downloaded != null) {
+            requestInstall(downloaded, selfPkg, "updater-latest")
+            return
+        }
+
+        val prefs = Prefs(this)
+        if (!NetworkPolicy.canDownload(this, prefs)) {
+            toast(getString(R.string.waiting_for_wifi))
+            return
+        }
+
+        val row = UpdateRow(
+            appName = getString(R.string.app_name),
+            packageName = selfPkg,
+            asset = ReleaseAsset(
+                fileName = "morphe-builds-updater.apk",
+                url = update.apkUrl,
+                packageName = selfPkg,
+                label = getString(R.string.app_name),
+                versionName = update.versionName,
+                versionCode = update.versionCode,
+                minSdk = null,
+                targetSdk = null,
+                abis = emptyList(),
+                size = update.size,
+                sha256 = update.sha256,
+                signerSha256 = null,
+                iconUrl = null,
+                releaseTag = "updater-latest",
+            ),
+            installedVersionName = BuildConfig.VERSION_NAME,
+            installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            installedSignerSha256 = null,
+            support = SupportResult.Supported,
+            upToDate = false,
+            signatureConflict = false,
+            downloadedFile = null,
+            releaseTag = "updater-latest",
+        )
+        try {
+            DownloadService.start(this, row)
+            toast(getString(R.string.toast_started))
+        } catch (_: Exception) {
+            toast(getString(R.string.toast_queued))
+        }
+    }
+
     private fun load(force: Boolean) {
         if (loading) return
         val repoAtStart = Prefs(this).repo
         requestedRepo = repoAtStart
         loading = true
-        if (force) binding.swipeRefresh.isRefreshing = true
+        if (force || rows.isEmpty()) binding.swipeRefresh.isRefreshing = true
 
         lifecycleScope.launch {
             try {
@@ -215,6 +341,7 @@ class MainActivity : AppCompatActivity() {
                 lastLoadAt = System.currentTimeMillis()
                 Prefs(this@MainActivity).lastCheckMillis = lastLoadAt
                 render(release)
+                checkForSelfUpdate()
             } catch (error: Exception) {
                 binding.statusTitle.setText(R.string.status_offline)
                 if (rows.isEmpty()) {

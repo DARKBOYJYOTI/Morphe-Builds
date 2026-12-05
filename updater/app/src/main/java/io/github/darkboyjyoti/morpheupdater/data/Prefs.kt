@@ -5,6 +5,8 @@ import android.content.Context
 class Prefs(context: Context) {
 
     private val sp = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val manifestSp =
+        context.applicationContext.getSharedPreferences("manifest_cache", Context.MODE_PRIVATE)
 
     var repo: String
         get() = sp.getString(KEY_REPO, DEFAULT_REPO).orEmpty().ifBlank { DEFAULT_REPO }
@@ -43,11 +45,19 @@ class Prefs(context: Context) {
             editor.apply()
         }
 
+    fun cachedManifest(repo: String, tag: String): String? =
+        manifestSp.getString("$repo::$tag", null)
+
+    fun saveManifest(repo: String, tag: String, body: String) {
+        manifestSp.edit().putString("$repo::$tag", body).apply()
+    }
+
     fun clearReleaseCache() {
         sp.edit()
             .remove(KEY_CACHED_RELEASES)
             .remove(KEY_CACHED_RELEASES_ETAG)
             .apply()
+        manifestSp.edit().clear().apply()
     }
 
     fun installedTag(packageName: String): String? =

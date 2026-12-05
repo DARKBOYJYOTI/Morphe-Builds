@@ -5,7 +5,11 @@ import io.github.darkboyjyoti.morpheupdater.data.AppRegistry
 import io.github.darkboyjyoti.morpheupdater.data.Prefs
 import io.github.darkboyjyoti.morpheupdater.data.Release
 import io.github.darkboyjyoti.morpheupdater.data.ReleaseAsset
+import io.github.darkboyjyoti.morpheupdater.data.SelfUpdate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,6 +25,49 @@ object GithubApi {
         """-v([0-9][A-Za-z0-9.]*?)-(arm64-v8a|armeabi-v7a|arm-v7a|x86|x86_64|universal|all)\.apk$""",
         RegexOption.IGNORE_CASE,
     )
+
+    private data class CandidateRelease(
+        val json: JSONObject,
+        val tag: String,
+        val assets: JSONArray,
+    )
+
+    fun loadCachedRelease(context: Context): Release? {
+        val prefs = Prefs(context.applicationContext)
+        val cached = prefs.cachedReleases ?: return null
+        val repo = prefs.repo
+        val releases = runCatching { JSONArray(cached) }.getOrNull() ?: return null
+        val candidates = collectCandidates(releases)
+        if (candidates.isEmpty()) return null
+
+        val mergedAssets = mutableListOf<ReleaseAsset>()
+        val seenPackages = HashSet<String>()
+        var primary: CandidateRelease? = null
+
+        for (candidate in candidates) {
+            val manifestBody = prefs.cachedManifest(repo, candidate.tag)
+            val parsed = if (manifestBody != null) {
+                runCatching { parseManifest(repo, candidate.tag, manifestBody) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val releaseAssets = parsed.ifEmpty {
+                parseAssetsFallback(repo, candidate.tag, candidate.assets)
+            }
+            if (releaseAssets.isEmpty()) continue
+            if (primary == null) primary = candidate
+            mergeAssets(releaseAssets, seenPackages, mergedAssets)
+        }
+
+        val selected = primary ?: return null
+        if (mergedAssets.isEmpty()) return null
+        return Release(
+            tag = selected.tag,
+            title = selected.json.optString("name").ifBlank { selected.tag },
+            publishedAt = selected.json.optString("published_at"),
+            assets = mergedAssets,
+        )
+    }
 
     suspend fun loadLatestRelease(context: Context, force: Boolean): Release =
         withContext(Dispatchers.IO) {
@@ -43,54 +90,143 @@ object GithubApi {
             }
 
             val releases = JSONArray(body)
-            var primary: JSONObject? = null
+            val candidates = collectCandidates(releases)
+            if (candidates.isEmpty()) throw IOException("release_not_found")
+
+            val resolvedLists = coroutineScope {
+                candidates.mapIndexed { idx, candidate ->
+                    async(Dispatchers.IO) {
+                        val manifestAsset = findAsset(candidate.assets, "manifest.json")
+                        val parsed = if (manifestAsset != null) {
+                            val cachedManifest = if (force && idx == 0) {
+                                null
+                            } else {
+                                prefs.cachedManifest(repo, candidate.tag)
+                            }
+                            if (cachedManifest != null) {
+                                runCatching { parseManifest(repo, candidate.tag, cachedManifest) }
+                                    .getOrDefault(emptyList())
+                            } else {
+                                val manifestUrl = manifestAsset.optString("browser_download_url")
+                                runCatching {
+                                    fetchManifest(prefs, repo, candidate.tag, manifestUrl)
+                                }.getOrDefault(emptyList())
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        candidate to parsed.ifEmpty {
+                            parseAssetsFallback(repo, candidate.tag, candidate.assets)
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            var primary: CandidateRelease? = null
             val mergedAssets = mutableListOf<ReleaseAsset>()
             val seenPackages = HashSet<String>()
-            var scanned = 0
 
-            for (index in 0 until releases.length()) {
-                val release = releases.optJSONObject(index) ?: continue
-                if (release.optBoolean("draft", false)) continue
-                if (release.optBoolean("prerelease", false)) continue
-                val tag = release.optString("tag_name").ifBlank { release.optString("name") }
-                if (tag.equals("updater-latest", ignoreCase = true)) continue
-                val assets = release.optJSONArray("assets") ?: continue
-                if (!containsInstallableAsset(assets)) continue
-
-                val manifestAsset = findAsset(assets, "manifest.json")
-                val parsed = if (manifestAsset != null) {
-                    val manifestUrl = manifestAsset.optString("browser_download_url")
-                    runCatching { fetchManifest(repo, tag, manifestUrl) }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-                val releaseAssets = parsed.ifEmpty { parseAssetsFallback(repo, tag, assets) }
+            for ((candidate, releaseAssets) in resolvedLists) {
                 if (releaseAssets.isEmpty()) continue
-
-                if (primary == null) primary = release
-                val grouped = releaseAssets.groupBy { AppRegistry.canonicalPackageName(it.packageName) }
-                grouped.forEach { (canonicalPackage, packageAssets) ->
-                    if (canonicalPackage.isNotBlank() && seenPackages.add(canonicalPackage)) {
-                        mergedAssets += packageAssets
-                    }
-                }
-
-                scanned++
-                if (scanned >= MAX_RELEASES_TO_SCAN) break
+                if (primary == null) primary = candidate
+                mergeAssets(releaseAssets, seenPackages, mergedAssets)
             }
 
             val selectedRelease = primary ?: throw IOException("release_not_found")
             if (mergedAssets.isEmpty()) throw IOException("release_not_found")
-            val primaryTag = selectedRelease.optString("tag_name")
-                .ifBlank { selectedRelease.optString("name") }
 
             Release(
-                tag = primaryTag,
-                title = selectedRelease.optString("name").ifBlank { primaryTag },
-                publishedAt = selectedRelease.optString("published_at"),
+                tag = selectedRelease.tag,
+                title = selectedRelease.json.optString("name").ifBlank { selectedRelease.tag },
+                publishedAt = selectedRelease.json.optString("published_at"),
                 assets = mergedAssets,
             )
         }
+
+    suspend fun checkSelfUpdate(context: Context, currentVersionCode: Int): SelfUpdate? =
+        withContext(Dispatchers.IO) {
+            val prefs = Prefs(context.applicationContext)
+            val repo = prefs.repo
+
+            val updaterRelease = findUpdaterReleaseInCache(prefs.cachedReleases)
+                ?: runCatching {
+                    val resp = Http.get(
+                        "$API/repos/$repo/releases/tags/updater-latest",
+                        timeoutMs = 10_000,
+                    )
+                    if (resp.code == 200 && !resp.body.isNullOrBlank()) JSONObject(resp.body) else null
+                }.getOrNull()
+                ?: return@withContext null
+
+            val assets = updaterRelease.optJSONArray("assets") ?: return@withContext null
+            val manifestAsset = findAsset(assets, "updater-manifest.json") ?: return@withContext null
+            val manifestUrl = manifestAsset.optString("browser_download_url")
+            if (manifestUrl.isBlank()) return@withContext null
+
+            val resp = runCatching {
+                Http.get(url = manifestUrl, accept = "application/json", timeoutMs = 10_000)
+            }.getOrNull() ?: return@withContext null
+            if (resp.code !in 200..299 || resp.body.isNullOrBlank()) return@withContext null
+
+            val manifest = runCatching { JSONObject(resp.body) }.getOrNull() ?: return@withContext null
+            val versionCode = manifest.optLong("versionCode", 0L)
+            if (versionCode <= currentVersionCode.toLong()) return@withContext null
+
+            val apkName = manifest.optString("apk").ifBlank { "morphe-builds-updater.apk" }
+            val apkAsset = findAsset(assets, apkName)
+            val apkUrl = apkAsset?.optString("browser_download_url")
+                ?.takeIf { it.isNotBlank() }
+                ?: releaseDownloadUrl(repo, "updater-latest", apkName)
+
+            SelfUpdate(
+                versionCode = versionCode,
+                versionName = manifest.optString("versionName").ifBlank { versionCode.toString() },
+                apkUrl = apkUrl,
+                sha256 = manifest.optString("sha256").takeIf { it.isNotBlank() },
+                size = manifest.optLong("size", apkAsset?.optLong("size", 0L) ?: 0L),
+            )
+        }
+
+    private fun findUpdaterReleaseInCache(cached: String?): JSONObject? {
+        if (cached.isNullOrBlank()) return null
+        val releases = runCatching { JSONArray(cached) }.getOrNull() ?: return null
+        for (index in 0 until releases.length()) {
+            val release = releases.optJSONObject(index) ?: continue
+            if (release.optString("tag_name").equals("updater-latest", ignoreCase = true)) {
+                return release
+            }
+        }
+        return null
+    }
+
+    private fun collectCandidates(releases: JSONArray): List<CandidateRelease> {
+        val list = mutableListOf<CandidateRelease>()
+        for (index in 0 until releases.length()) {
+            val release = releases.optJSONObject(index) ?: continue
+            if (release.optBoolean("draft", false)) continue
+            if (release.optBoolean("prerelease", false)) continue
+            val tag = release.optString("tag_name").ifBlank { release.optString("name") }
+            if (tag.equals("updater-latest", ignoreCase = true)) continue
+            val assets = release.optJSONArray("assets") ?: continue
+            if (!containsInstallableAsset(assets)) continue
+            list += CandidateRelease(release, tag, assets)
+            if (list.size >= MAX_RELEASES_TO_SCAN) break
+        }
+        return list
+    }
+
+    private fun mergeAssets(
+        releaseAssets: List<ReleaseAsset>,
+        seenPackages: MutableSet<String>,
+        target: MutableList<ReleaseAsset>,
+    ) {
+        val grouped = releaseAssets.groupBy { AppRegistry.canonicalPackageName(it.packageName) }
+        grouped.forEach { (canonicalPackage, packageAssets) ->
+            if (canonicalPackage.isNotBlank() && seenPackages.add(canonicalPackage)) {
+                target += packageAssets
+            }
+        }
+    }
 
     private fun containsInstallableAsset(assets: JSONArray): Boolean {
         for (index in 0 until assets.length()) {
@@ -108,16 +244,17 @@ object GithubApi {
         return null
     }
 
-    private fun fetchManifest(repo: String, tag: String, url: String): List<ReleaseAsset> {
+    private fun fetchManifest(prefs: Prefs, repo: String, tag: String, url: String): List<ReleaseAsset> {
         val response = Http.get(
             url = url,
             accept = "application/json",
-            timeoutMs = 20_000,
+            timeoutMs = 15_000,
         )
         if (response.code !in 200..299 || response.body == null) {
             throw IOException("http_${response.code}")
         }
-        return parseManifest(repo, tag, response.body!!)
+        prefs.saveManifest(repo, tag, response.body)
+        return parseManifest(repo, tag, response.body)
     }
 
     private fun parseManifest(repo: String, tag: String, body: String): List<ReleaseAsset> {

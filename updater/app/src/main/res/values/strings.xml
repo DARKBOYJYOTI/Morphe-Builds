@@ -119,6 +119,9 @@
     <string name="support_unsupported">Unsupported</string>
     <string name="support_supported">Supported</string>
 
+    <string name="self_update_title">Updater update available</string>
+    <string name="self_update_detail">Version %1$s is ready to install.</string>
+
     <string name="cd_app_icon">App icon</string>
     <string name="cd_back">Back</string>
 </resources>

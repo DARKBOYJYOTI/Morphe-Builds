@@ -5,9 +5,17 @@ import android.os.Build
 
 object UpdateRepository {
 
+    fun loadCachedRelease(context: Context): Release? =
+        io.github.darkboyjyoti.morpheupdater.net.GithubApi
+            .loadCachedRelease(context.applicationContext)
+
     suspend fun loadRelease(context: Context, force: Boolean): Release =
         io.github.darkboyjyoti.morpheupdater.net.GithubApi
             .loadLatestRelease(context.applicationContext, force)
+
+    suspend fun checkSelfUpdate(context: Context, currentVersionCode: Int): SelfUpdate? =
+        io.github.darkboyjyoti.morpheupdater.net.GithubApi
+            .checkSelfUpdate(context.applicationContext, currentVersionCode)
 
     fun buildRows(context: Context, release: Release): List<UpdateRow> {
         val prefs = Prefs(context.applicationContext)

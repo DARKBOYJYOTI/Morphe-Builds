@@ -23,3 +23,11 @@ data class Release(
     val publishedAt: String,
     val assets: List<ReleaseAsset>,
 )
+
+data class SelfUpdate(
+    val versionCode: Long,
+    val versionName: String,
+    val apkUrl: String,
+    val sha256: String?,
+    val size: Long,
+)

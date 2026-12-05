@@ -10,6 +10,8 @@ jobs:
   build:
     outputs:
       signing_enabled: ${{ steps.signing.outputs.enabled }}
+      version_code: ${{ steps.version.outputs.code }}
+      version_name: ${{ steps.version.outputs.name }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -105,14 +107,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
         run: |
           APK="$RUNNER_TEMP/updater/app-release.apk"
-          cp "$APK" "$RUNNER_TEMP/morphe-builds-updater.apk"
+          OUT_APK="$RUNNER_TEMP/morphe-builds-updater.apk"
+          MANIFEST="$RUNNER_TEMP/updater-manifest.json"
+          cp "$APK" "$OUT_APK"
+          SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          SIZE=$(stat -c%s "$OUT_APK")
+          printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "apk": "morphe-builds-updater.apk",\n  "size": %s,\n  "sha256": "%s"\n}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$SIZE" "$SHA256" > "$MANIFEST"
           if gh release view updater-latest >/dev/null 2>&1; then
-            gh release upload updater-latest "$RUNNER_TEMP/morphe-builds-updater.apk" \
+            gh release upload updater-latest "$OUT_APK" "$MANIFEST" \
               --clobber
           else
-            gh release create updater-latest "$RUNNER_TEMP/morphe-builds-updater.apk" \
+            gh release create updater-latest "$OUT_APK" "$MANIFEST" \
               --title "Morphe Builds Updater" \
               --notes "Latest companion app build." \
               --prerelease
