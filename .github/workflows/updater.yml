@@ -1,15 +1,6 @@
 name: Build Updater App
 
 on:
-  push:
-    paths:
-      - "updater/**"
-      - ".github/workflows/updater.yml"
-      - ".github/scripts/gen_manifest.py"
-  pull_request:
-    paths:
-      - "updater/**"
-      - ".github/workflows/updater.yml"
   workflow_dispatch:
 
 permissions:

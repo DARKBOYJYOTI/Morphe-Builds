@@ -15,3 +15,6 @@ updater/**/build/
 updater/local.properties
 *.jks
 release.keystore
+
+# Local analysis artifacts
+graphify-out/

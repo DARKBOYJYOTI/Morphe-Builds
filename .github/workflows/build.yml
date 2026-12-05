@@ -41,7 +41,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=$(gh release list --limit 1000 --json tagName \
-            --jq '[.[] | select(.tagName | test("^[0-9]+$"))][0].tagName // "0"')
+            --jq '[.[] | select(.tagName | test("^[0-9]+$")) | (.tagName | tonumber)] | max // 0')
+          echo "PREV_TAG=${TAG}" >> $GITHUB_OUTPUT
           echo "NEXT_VER_CODE=$((TAG + 1))" >> $GITHUB_OUTPUT
 
       - name: Build APKs
@@ -50,6 +51,55 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+
+      - name: Carry forward unchanged APKs
+        if: ${{ inputs.from_ci && steps.next_ver_code.outputs.PREV_TAG != '0' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ steps.next_ver_code.outputs.PREV_TAG }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          prev_tag = os.environ["PREV_TAG"]
+          build_dir = Path("build")
+
+          def app_key(name: str) -> str:
+              match = re.match(r"^(.+?)-v[0-9]", name, re.IGNORECASE)
+              return match.group(1).lower() if match else name.lower()
+
+          built_keys = {app_key(p.name) for p in build_dir.glob("*.apk")}
+          res = subprocess.run(
+              ["gh", "release", "view", prev_tag, "--json", "assets"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if res.returncode != 0:
+              print(f"::warning::Could not inspect previous release {prev_tag}: {res.stderr.strip()}")
+              raise SystemExit(0)
+
+          assets = json.loads(res.stdout).get("assets", [])
+          to_carry = [
+              a["name"]
+              for a in assets
+              if a["name"].lower().endswith(".apk") and app_key(a["name"]) not in built_keys
+          ]
+          for name in to_carry:
+              print(f"Carrying forward {name} from release {prev_tag}")
+              dl = subprocess.run(
+                  ["gh", "release", "download", prev_tag, "--pattern", name, "--dir", str(build_dir)],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if dl.returncode != 0:
+                  print(f"::warning::Failed to carry forward {name}: {dl.stderr.strip()}")
+          EOF
 
       - name: Get output
         id: get_output
