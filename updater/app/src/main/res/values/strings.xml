@@ -42,7 +42,7 @@
     <string name="action_delete">Delete</string>
 
     <string name="reason_unsupported_abi">Not compatible: this device is %1$s, the build is %2$s.</string>
-    <string name="reason_unsupported_sdk">Requires Android %1$d or newer.</string>
+    <string name="reason_unsupported_sdk">Requires Android API %1$d or newer.</string>
     <string name="reason_signature">Update blocked: the installed app uses a different signing key. Uninstall it first.</string>
     <string name="reason_up_to_date">The installed version is already the latest build.</string>
 

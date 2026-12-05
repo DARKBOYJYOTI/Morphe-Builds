@@ -182,7 +182,7 @@ object GithubApi {
                 versionCode = versionCode,
                 versionName = manifest.optString("versionName").ifBlank { versionCode.toString() },
                 apkUrl = apkUrl,
-                sha256 = manifest.optString("sha256").takeIf { it.isNotBlank() },
+                sha256 = manifest.optNullableString("sha256"),
                 size = manifest.optLong("size", apkAsset?.optLong("size", 0L) ?: 0L),
             )
         }
@@ -294,10 +294,9 @@ object GithubApi {
                 targetSdk = asset.optInt("targetSdk", 0).takeIf { it > 0 },
                 abis = abis,
                 size = asset.optLong("size", 0L),
-                sha256 = asset.optString("sha256").takeIf { it.isNotBlank() },
-                signerSha256 = asset.optString("signerSha256").takeIf { it.isNotBlank() },
-                iconUrl = asset.optString("icon")
-                    .takeIf { it.isNotBlank() }
+                sha256 = asset.optNullableString("sha256"),
+                signerSha256 = asset.optNullableString("signerSha256"),
+                iconUrl = asset.optNullableString("icon")
                     ?.let { releaseDownloadUrl(repo, tag, it) },
                 releaseTag = tag,
             )
@@ -354,4 +353,7 @@ object GithubApi {
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun JSONObject.optNullableString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 }
