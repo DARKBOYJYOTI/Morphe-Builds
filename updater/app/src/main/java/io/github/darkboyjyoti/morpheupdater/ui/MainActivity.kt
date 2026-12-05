@@ -23,6 +23,7 @@ import io.github.darkboyjyoti.morpheupdater.R
 import io.github.darkboyjyoti.morpheupdater.data.DownloadFiles
 import io.github.darkboyjyoti.morpheupdater.data.DownloadPhase
 import io.github.darkboyjyoti.morpheupdater.data.DownloadStore
+import io.github.darkboyjyoti.morpheupdater.data.InstalledApps
 import io.github.darkboyjyoti.morpheupdater.data.Prefs
 import io.github.darkboyjyoti.morpheupdater.data.Release
 import io.github.darkboyjyoti.morpheupdater.data.UpdateRepository
@@ -33,6 +34,7 @@ import io.github.darkboyjyoti.morpheupdater.install.InstallTracker
 import io.github.darkboyjyoti.morpheupdater.install.Installer
 import io.github.darkboyjyoti.morpheupdater.service.DownloadService
 import io.github.darkboyjyoti.morpheupdater.service.NetworkPolicy
+import io.github.darkboyjyoti.morpheupdater.service.Notifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -247,6 +249,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pending = rows.count { !it.upToDate && it.canInstall }
+        if (pending == 0) {
+            Notifications.cancelSummary(this)
+            prefs.lastNotifiedKey = null
+        }
         binding.statusTitle.text = if (pending > 0) {
             resources.getQuantityString(R.plurals.status_updates_available, pending, pending)
         } else {
@@ -365,9 +371,16 @@ class MainActivity : AppCompatActivity() {
         intent.removeExtra(EXTRA_INSTALL_PACKAGE)
         intent.removeExtra(EXTRA_INSTALL_TAG)
 
+        Notifications.cancelReady(this, packageName)
         val file = File(path)
         if (!file.isFile) {
-            toast(getString(R.string.error_file_missing))
+            val installed = InstalledApps.get(this, packageName)
+            val trackedTag = Prefs(this).installedTag(packageName)
+            val alreadyUpdated = installed != null &&
+                (tag == null || trackedTag == tag)
+            if (!alreadyUpdated) {
+                toast(getString(R.string.error_file_missing))
+            }
             return
         }
         binding.root.post { requestInstall(file, packageName, tag) }

@@ -14,6 +14,7 @@ data class ReleaseAsset(
     val sha256: String?,
     val signerSha256: String?,
     val iconUrl: String?,
+    val releaseTag: String? = null,
 )
 
 data class Release(

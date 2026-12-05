@@ -21,6 +21,7 @@ object UpdateRepository {
 
         val rows = grouped.map { (packageName, assets) ->
             val asset = chooseAsset(assets)
+            val assetTag = asset.releaseTag ?: release.tag
             val installed = InstalledApps.get(context, asset.packageName)
             val support = Compatibility.forAsset(asset, installed)
             val signatureConflict = support is SupportResult.SignatureMismatch
@@ -35,7 +36,9 @@ object UpdateRepository {
             val upToDate = when {
                 installed == null -> false
                 signatureConflict -> false
-                trustTracked -> trackedTag == release.tag
+                trustTracked -> trackedTag == assetTag
+                asset.versionCode > 0L -> installed.versionCode >= asset.versionCode
+                asset.versionName.isNotBlank() -> installed.versionName == asset.versionName
                 else -> false
             }
 
@@ -53,9 +56,9 @@ object UpdateRepository {
                     context,
                     packageName,
                     asset.versionCode,
-                    release.tag,
+                    assetTag,
                 ),
-                releaseTag = release.tag,
+                releaseTag = assetTag,
             )
         }
 

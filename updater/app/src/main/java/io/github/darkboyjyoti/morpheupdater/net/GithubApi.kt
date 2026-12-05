@@ -15,6 +15,7 @@ import java.net.URLEncoder
 object GithubApi {
 
     private const val API = "https://api.github.com"
+    private const val MAX_RELEASES_TO_SCAN = 5
 
     private val VERSION_ARCH = Regex(
         """-v([0-9][A-Za-z0-9.]*?)-(arm64-v8a|armeabi-v7a|arm-v7a|x86|x86_64|universal|all)\.apk$""",
@@ -42,39 +43,52 @@ object GithubApi {
             }
 
             val releases = JSONArray(body)
-            var selected: JSONObject? = null
-            var selectedAssets: JSONArray? = null
+            var primary: JSONObject? = null
+            val mergedAssets = mutableListOf<ReleaseAsset>()
+            val seenPackages = HashSet<String>()
+            var scanned = 0
 
             for (index in 0 until releases.length()) {
                 val release = releases.optJSONObject(index) ?: continue
                 if (release.optBoolean("draft", false)) continue
+                if (release.optBoolean("prerelease", false)) continue
+                val tag = release.optString("tag_name").ifBlank { release.optString("name") }
+                if (tag.equals("updater-latest", ignoreCase = true)) continue
                 val assets = release.optJSONArray("assets") ?: continue
                 if (!containsInstallableAsset(assets)) continue
-                selected = release
-                selectedAssets = assets
-                break
+
+                val manifestAsset = findAsset(assets, "manifest.json")
+                val parsed = if (manifestAsset != null) {
+                    val manifestUrl = manifestAsset.optString("browser_download_url")
+                    runCatching { fetchManifest(repo, tag, manifestUrl) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val releaseAssets = parsed.ifEmpty { parseAssetsFallback(repo, tag, assets) }
+                if (releaseAssets.isEmpty()) continue
+
+                if (primary == null) primary = release
+                val grouped = releaseAssets.groupBy { AppRegistry.canonicalPackageName(it.packageName) }
+                grouped.forEach { (canonicalPackage, packageAssets) ->
+                    if (canonicalPackage.isNotBlank() && seenPackages.add(canonicalPackage)) {
+                        mergedAssets += packageAssets
+                    }
+                }
+
+                scanned++
+                if (scanned >= MAX_RELEASES_TO_SCAN) break
             }
 
-            val release = selected ?: throw IOException("release_not_found")
-            val assets = selectedAssets ?: throw IOException("release_not_found")
-            val tag = release.optString("tag_name").ifBlank { release.optString("name") }
-
-            val manifestAsset = findAsset(assets, "manifest.json")
-            val parsed = if (manifestAsset != null) {
-                val manifestUrl = manifestAsset.optString("browser_download_url")
-                runCatching { fetchManifest(repo, tag, manifestUrl) }.getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
-
-            val finalAssets = parsed.ifEmpty { parseAssetsFallback(repo, tag, assets) }
-            if (finalAssets.isEmpty()) throw IOException("release_not_found")
+            val selectedRelease = primary ?: throw IOException("release_not_found")
+            if (mergedAssets.isEmpty()) throw IOException("release_not_found")
+            val primaryTag = selectedRelease.optString("tag_name")
+                .ifBlank { selectedRelease.optString("name") }
 
             Release(
-                tag = tag,
-                title = release.optString("name").ifBlank { tag },
-                publishedAt = release.optString("published_at"),
-                assets = finalAssets,
+                tag = primaryTag,
+                title = selectedRelease.optString("name").ifBlank { primaryTag },
+                publishedAt = selectedRelease.optString("published_at"),
+                assets = mergedAssets,
             )
         }
 
@@ -148,6 +162,7 @@ object GithubApi {
                 iconUrl = asset.optString("icon")
                     .takeIf { it.isNotBlank() }
                     ?.let { releaseDownloadUrl(repo, tag, it) },
+                releaseTag = tag,
             )
         }
 
@@ -188,6 +203,7 @@ object GithubApi {
                 sha256 = null,
                 signerSha256 = null,
                 iconUrl = null,
+                releaseTag = tag,
             )
         }
 

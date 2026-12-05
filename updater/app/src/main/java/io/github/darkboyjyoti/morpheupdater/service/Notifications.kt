@@ -133,6 +133,21 @@ object Notifications {
         notify(context, downloadId(packageName) + 40_000, notification)
     }
 
+    fun cancelReady(context: Context, packageName: String) {
+        val manager = NotificationManagerCompat.from(context.applicationContext)
+        runCatching {
+            val baseId = downloadId(packageName)
+            manager.cancel(baseId + 20_000)
+            manager.cancel(baseId + 40_000)
+        }
+    }
+
+    fun cancelSummary(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context.applicationContext).cancel(SUMMARY_ID)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun notify(context: Context, id: Int, notification: Notification) {
         if (!canPost(context)) return

@@ -34,6 +34,15 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_CACHED_RELEASES_ETAG, null)
         set(value) = sp.edit().putString(KEY_CACHED_RELEASES_ETAG, value).apply()
 
+    var lastNotifiedKey: String?
+        get() = sp.getString(KEY_LAST_NOTIFIED_KEY, null)
+        set(value) {
+            val editor = sp.edit()
+            if (value == null) editor.remove(KEY_LAST_NOTIFIED_KEY)
+            else editor.putString(KEY_LAST_NOTIFIED_KEY, value)
+            editor.apply()
+        }
+
     fun clearReleaseCache() {
         sp.edit()
             .remove(KEY_CACHED_RELEASES)
@@ -71,6 +80,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_CHECK = "last_check"
         private const val KEY_CACHED_RELEASES = "cached_releases"
         private const val KEY_CACHED_RELEASES_ETAG = "cached_releases_etag"
+        private const val KEY_LAST_NOTIFIED_KEY = "last_notified_key"
         private const val KEY_INSTALLED_TAG_PREFIX = "installed_tag_"
         private const val KEY_INSTALLED_CODE_PREFIX = "installed_code_"
     }

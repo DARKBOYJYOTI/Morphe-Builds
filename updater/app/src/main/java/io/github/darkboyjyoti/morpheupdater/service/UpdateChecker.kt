@@ -21,10 +21,16 @@ object UpdateChecker {
                 (row.downloadedFile == null || !row.downloadedFile.isFile)
         }
 
-        if (pending.isEmpty()) return 0
+        if (pending.isEmpty()) {
+            Notifications.cancelSummary(context.applicationContext)
+            prefs.lastNotifiedKey = null
+            return 0
+        }
 
-        if (prefs.notifications) {
+        val notifyKey = pending.joinToString(",") { "${it.packageName}@${it.releaseTag}" }
+        if (prefs.notifications && prefs.lastNotifiedKey != notifyKey) {
             Notifications.summary(context.applicationContext, pending.size, release.tag)
+            prefs.lastNotifiedKey = notifyKey
         }
 
         return pending.size

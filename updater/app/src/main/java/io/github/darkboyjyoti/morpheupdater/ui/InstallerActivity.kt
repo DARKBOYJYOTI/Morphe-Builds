@@ -18,6 +18,7 @@ import io.github.darkboyjyoti.morpheupdater.databinding.ActivityInstallerBinding
 import io.github.darkboyjyoti.morpheupdater.databinding.ItemDownloadedBinding
 import io.github.darkboyjyoti.morpheupdater.install.InstallTracker
 import io.github.darkboyjyoti.morpheupdater.install.Installer
+import io.github.darkboyjyoti.morpheupdater.service.Notifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,6 +58,17 @@ class InstallerActivity : AppCompatActivity() {
         refreshDownloadedList()
     }
 
+    override fun onDestroy() {
+        cleanPickedCache()
+        super.onDestroy()
+    }
+
+    private fun cleanPickedCache() {
+        runCatching {
+            File(cacheDir, "picked").listFiles()?.forEach { it.delete() }
+        }
+    }
+
     private fun handlePicked(uri: Uri) {
         lifecycleScope.launch {
             val file = withContext(Dispatchers.IO) { copyToCache(uri) }
@@ -80,6 +92,7 @@ class InstallerActivity : AppCompatActivity() {
 
     private fun copyToCache(uri: Uri): File? {
         return runCatching {
+            cleanPickedCache()
             val directory = File(cacheDir, "picked").apply { mkdirs() }
             val target = File(directory, "picked-${System.currentTimeMillis()}.apk")
             val input = contentResolver.openInputStream(uri) ?: return null
@@ -97,7 +110,7 @@ class InstallerActivity : AppCompatActivity() {
         val unknown = getString(R.string.installer_unknown)
         val universal = getString(R.string.installer_universal)
         val minimum = if (details.minSdk > 0) {
-            "Android ${details.minSdk}"
+            "API ${details.minSdk}"
         } else {
             unknown
         }
@@ -196,6 +209,7 @@ class InstallerActivity : AppCompatActivity() {
             }
             item.deleteButton.setOnClickListener {
                 DownloadFiles.delete(file)
+                Notifications.cancelReady(this, packageName)
                 refreshDownloadedList()
             }
             binding.downloadedList.addView(item.root)

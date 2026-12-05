@@ -8,6 +8,7 @@ import android.widget.Toast
 import io.github.darkboyjyoti.morpheupdater.data.DownloadFiles
 import io.github.darkboyjyoti.morpheupdater.data.DownloadStore
 import io.github.darkboyjyoti.morpheupdater.data.Prefs
+import io.github.darkboyjyoti.morpheupdater.service.Notifications
 import java.io.File
 
 class InstallResultReceiver : BroadcastReceiver() {
@@ -43,6 +44,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                     DownloadStore.clear(packageName)
                     InstallTracker.finish(packageName)
                     DownloadFiles.deleteForPackage(context, packageName)
+                    Notifications.cancelReady(context, packageName)
                 }
                 filePath?.let { path -> runCatching { File(path).delete() } }
                 toast(context, "Update installed.")
