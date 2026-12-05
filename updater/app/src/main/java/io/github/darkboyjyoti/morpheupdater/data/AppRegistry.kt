@@ -51,6 +51,27 @@ object AppRegistry {
             assetPrefixes = listOf("twitter-", "x-"),
             color = COLOR_BLUE,
         ),
+        KnownApp(
+            packageName = "com.facebook.katana",
+            aliases = listOf("app.morphe.android.facebook"),
+            displayName = "Facebook",
+            assetPrefixes = listOf("facebook-"),
+            color = COLOR_BLUE,
+        ),
+        KnownApp(
+            packageName = "com.facebook.orca",
+            aliases = listOf("app.morphe.android.messenger"),
+            displayName = "Messenger",
+            assetPrefixes = listOf("messenger-"),
+            color = COLOR_BLUE,
+        ),
+        KnownApp(
+            packageName = "com.cricbuzz.android",
+            aliases = listOf("app.morphe.android.cricbuzz"),
+            displayName = "Cricbuzz",
+            assetPrefixes = listOf("cricbuzz-"),
+            color = COLOR_GREEN,
+        ),
     )
 
     fun byPackage(packageName: String): KnownApp? =

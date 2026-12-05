@@ -25,7 +25,6 @@ archive-dlurl = "https://archive.org/download/jhc-apks/apks/com.google.android.a
 
 # --- Reddit ---
 [Reddit-Morphe]
-enabled = false
 app-name = "Reddit"
 rv-brand = "Morphe"
 patches-source = "MorpheApp/morphe-patches"
@@ -44,13 +43,44 @@ archive-dlurl = "https://archive.org/download/jhc-apks/apks/com.google.android.a
 
 # --- Twitter / X ---
 [Twitter]
-enabled = false
-patches-source = "crimera/piko-newx"
+patches-source = "crimera/piko"
+patches-version = "dev"
 cli-source = "MorpheApp/morphe-cli"
 rv-brand = "Piko"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/x-corp/twitter/"
 archive-dlurl = "https://archive.org/download/jhc-apks/apks/com.twitter.android"
 version = "latest"
 included-patches = "'NewX: Restore Twitter branding'"
+
+# --- Facebook ---
+[Facebook]
+app-name = "Facebook"
+patches-source = "RookieEnough/De-Vanced"
+rv-brand = "DeVanced"
+cli-source = "MorpheApp/morphe-cli"
+arch = "arm64-v8a"
+dpi = "120-640dpi 480dpi 400-480dpi 320dpi 160-640dpi"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/facebook/"
+
+# --- Messenger ---
+[Messenger]
+app-name = "Messenger"
+patches-source = "RookieEnough/De-Vanced"
+rv-brand = "DeVanced"
+cli-source = "MorpheApp/morphe-cli"
+arch = "arm64-v8a"
+dpi = "120-640dpi 480dpi 400-480dpi 320dpi 160-640dpi"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/messenger/"
+
+# --- Cricbuzz ---
+[Cricbuzz]
+app-name = "Cricbuzz"
+patches-source = "RookieEnough/De-Vanced"
+rv-brand = "DeVanced"
+cli-source = "MorpheApp/morphe-cli"
+arch = "arm64-v8a"
+dpi = "120-640dpi 480dpi 320dpi"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/cricbuzz-com/cricbuzz-live-cricket-scores-news/"
 
 # --- Disabled examples (stock apps, keep off) ---
 [Music]
