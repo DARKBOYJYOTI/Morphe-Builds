@@ -30,8 +30,10 @@ jobs:
             echo "SHOULD_BUILD=1" >> $GITHUB_OUTPUT
           else
             UPDATE_CFG=$(./build.sh config.toml --config-update)
-            if [ "$UPDATE_CFG" ]; then
-              echo "'$UPDATE_CFG'"
+            MICROG_UPDATE=$(python3 .github/scripts/microg_re.py check build.md || true)
+            if [ "$UPDATE_CFG" ] || [ "$MICROG_UPDATE" ]; then
+              [ "$UPDATE_CFG" ] && echo "Patch updates: '$UPDATE_CFG'"
+              [ "$MICROG_UPDATE" ] && echo "MicroG-RE update: $MICROG_UPDATE"
               echo "SHOULD_BUILD=1" >> $GITHUB_OUTPUT
             else
               echo "SHOULD_BUILD=0" >> $GITHUB_OUTPUT

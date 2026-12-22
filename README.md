@@ -36,13 +36,12 @@ pipeline that keeps your patched apps up to date with the newest app versions an
 
 ## Supported apps
 
-| App | Patch set |
+| App | Source / Patch set |
 | --- | --- |
-| YouTube | Morphe patches |
-| YouTube Music | Morphe patches |
-| Reddit | Morphe patches |
-| Google Photos | De-Vanced patches |
-| Twitter / X | Piko (NewX) patches |
+| YouTube | Morphe patches (`MorpheApp/morphe-patches`) |
+| YouTube Music | Morphe patches (`MorpheApp/morphe-patches`) |
+| Google Photos | De-Vanced patches (`RookieEnough/De-Vanced`) |
+| MicroG-RE | Official releases (`MorpheApp/MicroG-RE`) |
 
 Want more? Add any app supported by the Morphe patcher — see [`CONFIG.md`](./CONFIG.md).
 

@@ -55,8 +55,12 @@ object GithubApi {
                 parseAssetsFallback(repo, candidate.tag, candidate.assets)
             }
             if (releaseAssets.isEmpty()) continue
-            if (primary == null) primary = candidate
+            val isFirst = primary == null
+            if (isFirst) primary = candidate
             mergeAssets(releaseAssets, seenPackages, mergedAssets)
+            // Primary releases carry forward all active apps in manifest.json; stop here
+            // so removed apps from older releases do not reappear.
+            if (isFirst && parsed.isNotEmpty()) break
         }
 
         val selected = primary ?: return null
@@ -115,9 +119,14 @@ object GithubApi {
                         } else {
                             emptyList()
                         }
-                        candidate to parsed.ifEmpty {
-                            parseAssetsFallback(repo, candidate.tag, candidate.assets)
-                        }
+                        val hasManifest = parsed.isNotEmpty()
+                        Triple(
+                            candidate,
+                            hasManifest,
+                            parsed.ifEmpty {
+                                parseAssetsFallback(repo, candidate.tag, candidate.assets)
+                            },
+                        )
                     }
                 }.awaitAll()
             }
@@ -126,10 +135,14 @@ object GithubApi {
             val mergedAssets = mutableListOf<ReleaseAsset>()
             val seenPackages = HashSet<String>()
 
-            for ((candidate, releaseAssets) in resolvedLists) {
+            for ((candidate, hasManifest, releaseAssets) in resolvedLists) {
                 if (releaseAssets.isEmpty()) continue
-                if (primary == null) primary = candidate
+                val isFirst = primary == null
+                if (isFirst) primary = candidate
                 mergeAssets(releaseAssets, seenPackages, mergedAssets)
+                // Primary releases carry forward all active apps in manifest.json; stop here
+                // so removed apps from older releases do not reappear.
+                if (isFirst && hasManifest) break
             }
 
             val selectedRelease = primary ?: throw IOException("release_not_found")

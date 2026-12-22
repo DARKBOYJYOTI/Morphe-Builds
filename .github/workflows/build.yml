@@ -26,13 +26,19 @@ jobs:
           submodules: true
 
       - name: Update config
+        id: update_cfg
         if: ${{ inputs.from_ci }}
         run: |
           if git checkout origin/update build.md; then
             UPDATE_CFG=$(./build.sh config.toml --config-update)
             if [ "$UPDATE_CFG" ]; then
               echo "$UPDATE_CFG" > config.json
+              echo "HAS_PATCH_UPDATES=1" >> $GITHUB_OUTPUT
+            else
+              echo "HAS_PATCH_UPDATES=0" >> $GITHUB_OUTPUT
             fi
+          else
+            echo "HAS_PATCH_UPDATES=1" >> $GITHUB_OUTPUT
           fi
 
       - name: Get next version code
@@ -46,11 +52,19 @@ jobs:
           echo "NEXT_VER_CODE=$((TAG + 1))" >> $GITHUB_OUTPUT
 
       - name: Build APKs
+        if: ${{ !inputs.from_ci || steps.update_cfg.outputs.HAS_PATCH_UPDATES == '1' }}
         run: if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
+
+      - name: Fetch official MicroG-RE
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p build
+          python3 .github/scripts/microg_re.py fetch build build.md
 
       - name: Carry forward unchanged APKs
         if: ${{ inputs.from_ci && steps.next_ver_code.outputs.PREV_TAG != '0' }}
@@ -63,14 +77,33 @@ jobs:
           import os
           import re
           import subprocess
+          import tomllib
           from pathlib import Path
 
           prev_tag = os.environ["PREV_TAG"]
           build_dir = Path("build")
 
+          def slug(value: str) -> str:
+              return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
           def app_key(name: str) -> str:
-              match = re.match(r"^(.+?)-v[0-9]", name, re.IGNORECASE)
-              return match.group(1).lower() if match else name.lower()
+              lower = name.lower()
+              if lower.startswith("microg-"):
+                  return "microg"
+              match = re.match(r"^(.+?)-v[0-9]", lower)
+              return match.group(1) if match else lower
+
+          # Only carry forward apps that are currently enabled in config.toml plus MicroG-RE.
+          allowed_keys = {"microg"}
+          cfg = tomllib.loads(Path("config.toml").read_text(encoding="utf-8"))
+          for section, values in cfg.items():
+              if not isinstance(values, dict):
+                  continue
+              if values.get("enabled", True) is False:
+                  continue
+              app_name = slug(str(values.get("app-name") or section))
+              brand = slug(str(values.get("rv-brand") or "Morphe"))
+              allowed_keys.add(f"{app_name}-{brand}")
 
           built_keys = {app_key(p.name) for p in build_dir.glob("*.apk")}
           res = subprocess.run(
@@ -87,7 +120,9 @@ jobs:
           to_carry = [
               a["name"]
               for a in assets
-              if a["name"].lower().endswith(".apk") and app_key(a["name"]) not in built_keys
+              if a["name"].lower().endswith(".apk")
+              and app_key(a["name"]) in allowed_keys
+              and app_key(a["name"]) not in built_keys
           ]
           for name in to_carry:
               print(f"Carrying forward {name} from release {prev_tag}")
