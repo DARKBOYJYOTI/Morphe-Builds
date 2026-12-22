@@ -243,6 +243,16 @@ def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, repo: str) -> N
                     '"app.revanced.MICROG_PACKAGE_NAME"',
                     f'"{vendor}.MICROG_PACKAGE_NAME"',
                 )
+            # Ensure Android 11+ package visibility (<queries>) includes our custom GmsCore package.
+            pot_query = 'queries.appendChild("package") { setAttribute("android:name", "app.morphe.pot.helper") }'
+            gms_query = 'queries.appendChild("package") { setAttribute("android:name", "$GMS_CORE_VENDOR_GROUP_ID.android.gms") }'
+            if pot_query in new_text and gms_query not in new_text:
+                new_text = new_text.replace(
+                    pot_query,
+                    f"{pot_query}\n                    {gms_query}",
+                    1,
+                )
+                print(f"Updated {kt_file}: added {vendor}.android.gms to AndroidManifest <queries>")
             kt_file.write_text(new_text, encoding="utf-8")
             print(f"Updated {kt_file}: GMS_CORE_VENDOR_GROUP_ID = \"{vendor}\"")
 
