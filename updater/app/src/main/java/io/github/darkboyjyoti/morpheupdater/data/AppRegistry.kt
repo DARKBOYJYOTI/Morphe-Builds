@@ -18,21 +18,21 @@ object AppRegistry {
     val apps: List<KnownApp> = listOf(
         KnownApp(
             packageName = "com.google.android.youtube",
-            aliases = listOf("app.morphe.android.youtube"),
+            aliases = listOf("app.dbj.youtube", "app.morphe.android.youtube"),
             displayName = "YouTube",
             assetPrefixes = listOf("youtube-"),
             color = COLOR_RED,
         ),
         KnownApp(
             packageName = "com.google.android.apps.youtube.music",
-            aliases = listOf("app.morphe.android.apps.youtube.music"),
+            aliases = listOf("app.dbj.music", "app.morphe.android.apps.youtube.music"),
             displayName = "YouTube Music",
             assetPrefixes = listOf("music-", "youtube-music-"),
             color = COLOR_RED,
         ),
         KnownApp(
             packageName = "com.google.android.apps.photos",
-            aliases = listOf("app.morphe.android.apps.photos"),
+            aliases = listOf("app.dbj.photos", "app.morphe.android.apps.photos"),
             displayName = "Google Photos",
             assetPrefixes = listOf("photos-", "googlephotos-"),
             color = COLOR_BLUE,
