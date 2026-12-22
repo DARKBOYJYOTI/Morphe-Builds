@@ -152,7 +152,16 @@ jobs:
           python3 .github/scripts/gen_manifest.py build build/manifest.json "$TAG" "$GITHUB_REPOSITORY" \
             || echo "::warning::update manifest generation failed; the updater app will fall back to asset name parsing"
 
+      - name: Upload test artifacts (non-main branch)
+        if: ${{ github.ref != 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: morphe-builds-dev-test
+          path: build/*
+          retention-days: 3
+
       - name: Upload release
+        if: ${{ github.ref == 'refs/heads/main' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
@@ -167,11 +176,13 @@ jobs:
           fi
 
       - name: Update changelog
+        if: ${{ github.ref == 'refs/heads/main' }}
         run: |
           git checkout -f update || git switch --discard-changes --orphan update
           cp -f build.tmp build.md
 
       - name: Commit changelog
+        if: ${{ github.ref == 'refs/heads/main' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
