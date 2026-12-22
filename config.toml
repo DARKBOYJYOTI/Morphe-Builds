@@ -46,6 +46,8 @@ dpi = "120-640dpi"
 patches-source = "RookieEnough/De-Vanced"
 rv-brand = "DeVanced"
 cli-source = "MorpheApp/morphe-cli"
+included-patches = "'Clone app'"
+patcher-args = "-OpackageName=app.dbj.photos"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/photos/"
 archive-dlurl = "https://archive.org/download/jhc-apks/apks/com.google.android.apps.photos"
 
