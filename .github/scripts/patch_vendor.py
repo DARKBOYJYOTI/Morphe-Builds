@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Patch upstream MicroG-RE and patch-bundle sources to use a custom GmsCore vendor ID.
+"""Patch upstream MicroG-RE and patch-bundle sources for custom app.dbj.* builds.
 
 Usage:
-  patch_vendor.py patch-microg <repo-dir> --vendor app.dbj
-  patch_vendor.py patch-bundles <repo-dir> --vendor app.dbj --cert-sha256 <hex> --download-url <url>
+  patch_vendor.py patch-microg <repo-dir> --vendor app.dbj --repo DARKBOYJYOTI/Morphe-Builds
+  patch_vendor.py patch-bundles <repo-dir> --vendor app.dbj --cert-sha256 <hex> --repo DARKBOYJYOTI/Morphe-Builds
 """
 
 from __future__ import annotations
@@ -14,7 +14,146 @@ import sys
 from pathlib import Path
 
 
-def patch_microg(repo_dir: Path, vendor: str) -> None:
+def build_app_updater_java(manifest_url: str) -> str:
+    """Return a self-contained, zero-permission in-app update checker method."""
+    return f'''
+    private static final String DBJ_MANIFEST_URL = "{manifest_url}";
+    private static final long DBJ_UPDATE_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L;
+
+    private static void dbjCheckForAppUpdate(final android.app.Activity activity) {{
+        if (activity == null) return;
+        try {{
+            final android.content.Context appCtx = activity.getApplicationContext();
+            final android.content.SharedPreferences prefs =
+                    appCtx.getSharedPreferences("dbj_app_updater", android.content.Context.MODE_PRIVATE);
+            final long now = System.currentTimeMillis();
+            final long lastCheck = prefs.getLong("last_check_ms", 0L);
+            if (now >= lastCheck && (now - lastCheck) < DBJ_UPDATE_CHECK_INTERVAL_MS) {{
+                return;
+            }}
+            prefs.edit().putLong("last_check_ms", now).apply();
+
+            final String pkgName = appCtx.getPackageName();
+            final android.content.pm.PackageInfo pInfo =
+                    appCtx.getPackageManager().getPackageInfo(pkgName, 0);
+            final String installedVer = pInfo.versionName != null ? pInfo.versionName : "";
+            final long installedCode = android.os.Build.VERSION.SDK_INT >= 28
+                    ? pInfo.getLongVersionCode()
+                    : pInfo.versionCode;
+
+            final java.lang.ref.WeakReference<android.app.Activity> actRef =
+                    new java.lang.ref.WeakReference<>(activity);
+
+            new Thread(() -> {{
+                java.net.HttpURLConnection conn = null;
+                try {{
+                    conn = (java.net.HttpURLConnection) new java.net.URL(DBJ_MANIFEST_URL).openConnection();
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(10000);
+                    conn.setRequestProperty("User-Agent", "Morphe-Builds-InApp-Updater");
+                    if (conn.getResponseCode() != 200) return;
+
+                    java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+
+                    org.json.JSONObject root = new org.json.JSONObject(sb.toString());
+                    final String repo = root.optString("repo", "");
+                    final String releaseTag = root.optString("release", "");
+                    org.json.JSONArray assets = root.optJSONArray("assets");
+                    if (assets == null || repo.isEmpty() || releaseTag.isEmpty()) return;
+
+                    String[] deviceAbis = android.os.Build.SUPPORTED_ABIS;
+                    org.json.JSONObject best = null;
+                    int bestRank = Integer.MAX_VALUE;
+                    for (int i = 0; i < assets.length(); i++) {{
+                        org.json.JSONObject a = assets.optJSONObject(i);
+                        if (a == null) continue;
+                        if (!pkgName.equals(a.optString("package"))) continue;
+                        org.json.JSONArray abisArr = a.optJSONArray("abis");
+                        int rank = 100;
+                        if (abisArr == null || abisArr.length() == 0) {{
+                            rank = 50;
+                        }} else if (deviceAbis != null) {{
+                            for (int j = 0; j < deviceAbis.length; j++) {{
+                                for (int k = 0; k < abisArr.length(); k++) {{
+                                    if (deviceAbis[j].equalsIgnoreCase(abisArr.optString(k))) {{
+                                        if (j < rank) rank = j;
+                                    }}
+                                }}
+                            }}
+                        }}
+                        if (rank < bestRank) {{
+                            bestRank = rank;
+                            best = a;
+                        }}
+                    }}
+                    if (best == null || bestRank == 100) return;
+
+                    final String fileName = best.optString("file", "");
+                    if (fileName.isEmpty()) return;
+                    final String remoteVer = best.optString("versionName", "");
+                    final long remoteCode = best.optLong("versionCode", 0L);
+                    final String downloadUrl =
+                            "https://github.com/" + repo + "/releases/download/" + releaseTag + "/" + fileName;
+
+                    boolean newer = false;
+                    if (!remoteVer.isEmpty() && !installedVer.isEmpty()) {{
+                        newer = dbjCompareVersions(remoteVer, installedVer) > 0;
+                    }}
+                    if (!newer && remoteCode > 0L && installedCode > 0L && remoteCode > installedCode) {{
+                        newer = true;
+                    }}
+                    if (!newer) return;
+
+                    final android.app.Activity uiAct = actRef.get();
+                    if (uiAct == null || uiAct.isFinishing() || uiAct.isDestroyed()) return;
+                    final String displayVer = remoteVer.isEmpty() ? String.valueOf(remoteCode) : remoteVer;
+                    uiAct.runOnUiThread(() -> {{
+                        if (uiAct.isFinishing() || uiAct.isDestroyed()) return;
+                        try {{
+                            new android.app.AlertDialog.Builder(uiAct)
+                                    .setTitle("Update available")
+                                    .setMessage("Version " + displayVer + " is available (installed: " + installedVer + "). Download the APK to install.")
+                                    .setPositiveButton("Download", (d, w) -> {{
+                                        try {{
+                                            android.content.Intent i = new android.content.Intent(
+                                                    android.content.Intent.ACTION_VIEW,
+                                                    android.net.Uri.parse(downloadUrl));
+                                            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                            uiAct.startActivity(i);
+                                        }} catch (Throwable ignored) {{}}
+                                    }})
+                                    .setNegativeButton("Later", null)
+                                    .show();
+                        }} catch (Throwable ignored) {{}}
+                    }});
+                }} catch (Throwable ignored) {{
+                }} finally {{
+                    if (conn != null) conn.disconnect();
+                }}
+            }}, "dbj-update-check").start();
+        }} catch (Throwable ignored) {{}}
+    }}
+
+    private static int dbjCompareVersions(String a, String b) {{
+        String[] pa = a.replaceAll("[^0-9.]", "").split("\\\\.");
+        String[] pb = b.replaceAll("[^0-9.]", "").split("\\\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {{
+            int va = (i < pa.length && !pa[i].isEmpty()) ? Integer.parseInt(pa[i]) : 0;
+            int vb = (i < pb.length && !pb[i].isEmpty()) ? Integer.parseInt(pb[i]) : 0;
+            if (va != vb) return Integer.compare(va, vb);
+        }}
+        return 0;
+    }}
+'''
+
+
+def patch_microg(repo_dir: Path, vendor: str, repo: str) -> None:
     gradle = repo_dir / "build.gradle"
     if not gradle.is_file():
         raise FileNotFoundError(f"Missing {gradle}")
@@ -31,6 +170,8 @@ def patch_microg(repo_dir: Path, vendor: str) -> None:
     print(f"Updated {gradle}: ext.basePackageName = \"{vendor}\"")
 
     gms_pkg = f"{vendor}.android.gms"
+    microg_json_url = f"https://raw.githubusercontent.com/{repo}/update/microg-release.json"
+    releases_latest_url = f"https://github.com/{repo}/releases/latest"
 
     # Keep AppPatcherDetector aware of the custom MicroG package name.
     for detector in repo_dir.rglob("AppPatcherDetector.kt"):
@@ -54,8 +195,39 @@ def patch_microg(repo_dir: Path, vendor: str) -> None:
             )
             print(f"Updated {fsc}: replaced hardcoded GMS package with {gms_pkg}")
 
+    # Point MicroG-RE's built-in self-updater and icon/noicon switcher to our repository.
+    updater_hits = 0
+    for updater in repo_dir.rglob("AppUpdater.kt"):
+        u_text = updater.read_text(encoding="utf-8")
+        orig = u_text
+        u_text = re.sub(
+            r'private const val RELEASE_JSON_URL\s*=\s*"[^"]+"',
+            f'private const val RELEASE_JSON_URL = "{microg_json_url}"',
+            u_text,
+        )
+        u_text = re.sub(
+            r'private const val WEBSITE_DOWNLOAD_URL\s*=\s*"[^"]+"',
+            f'private const val WEBSITE_DOWNLOAD_URL = "{releases_latest_url}"',
+            u_text,
+        )
+        u_text = u_text.replace(
+            'https://github.com/MorpheApp/MicroG-RE/releases/download/$tag/',
+            f'https://github.com/{repo}/releases/latest/download/',
+        )
+        u_text = u_text.replace(
+            'https://github.com/MorpheApp/MicroG-RE/releases/latest/download/',
+            f'https://github.com/{repo}/releases/latest/download/',
+        )
+        if u_text != orig:
+            updater.write_text(u_text, encoding="utf-8")
+            updater_hits += 1
+            print(f"Updated {updater}: pointed self-updater & icon/noicon URLs to {repo}")
 
-def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, download_url: str) -> None:
+    if updater_hits == 0:
+        raise RuntimeError(f"Could not find/patch AppUpdater.kt in {repo_dir}")
+
+
+def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, repo: str) -> None:
     vendor_hits = 0
     for kt_file in repo_dir.rglob("GmsCoreSupportPatch.kt"):
         text = kt_file.read_text(encoding="utf-8")
@@ -81,6 +253,11 @@ def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, download_url: s
     if not re.fullmatch(r"[0-9a-f]{64}", cert_hex):
         raise ValueError(f"Invalid SHA-256 certificate hex: {cert_sha256!r}")
 
+    download_url = f"https://github.com/{repo}/releases/latest"
+    microg_json_url = f"https://raw.githubusercontent.com/{repo}/update/microg-release.json"
+    manifest_url = f"https://raw.githubusercontent.com/{repo}/update/manifest.json"
+    updater_java = build_app_updater_java(manifest_url)
+
     for java_file in repo_dir.rglob("GmsCoreSupportPatch.java"):
         text = java_file.read_text(encoding="utf-8")
         updated = False
@@ -96,6 +273,17 @@ def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, download_url: s
             updated = True
             print(f"Updated {java_file}: OFFICIAL_MICROG_SIGNING_CERT_SHA256")
 
+        # Point YouTube/YT Music's MicroG update check to our microg-release.json.
+        new_text, mg_url_count = re.subn(
+            r'https://raw\.githubusercontent\.com/MorpheApp/MicroG-RE/main/app-release\.json',
+            microg_json_url,
+            text,
+        )
+        if mg_url_count > 0:
+            text = new_text
+            updated = True
+            print(f"Updated {java_file}: MICROG_LATEST_RELEASE_URL -> {microg_json_url}")
+
         # Point the GmsCore download prompt to our repository releases page.
         new_text, dl_count = re.subn(
             r'case\s+"app\.revanced"\s*->\s*"[^"]+"',
@@ -106,6 +294,23 @@ def patch_bundles(repo_dir: Path, vendor: str, cert_sha256: str, download_url: s
             text = new_text
             updated = True
             print(f"Updated {java_file}: getGmsCoreDownload() -> {download_url}")
+
+        # Inject lightweight zero-permission in-app update checker into checkGmsCore(Activity).
+        if "dbjCheckForAppUpdate" not in text:
+            m = re.search(r'public\s+static\s+void\s+checkGmsCore\s*\(\s*Activity\s+(\w+)\s*\)\s*\{', text)
+            if m:
+                param = m.group(1)
+                insert_pos = m.end()
+                text = (
+                    text[:insert_pos]
+                    + f"\n        dbjCheckForAppUpdate({param});"
+                    + text[insert_pos:]
+                )
+                last_brace = text.rfind("}")
+                if last_brace != -1:
+                    text = text[:last_brace] + updater_java + "\n}\n"
+                    updated = True
+                    print(f"Injected lightweight in-app update checker into {java_file}")
 
         if updated:
             java_file.write_text(text, encoding="utf-8")
@@ -118,18 +323,19 @@ def main(argv: list[str]) -> int:
     p_mg = sub.add_parser("patch-microg")
     p_mg.add_argument("repo_dir", type=Path)
     p_mg.add_argument("--vendor", required=True)
+    p_mg.add_argument("--repo", required=True)
 
     p_pb = sub.add_parser("patch-bundles")
     p_pb.add_argument("repo_dir", type=Path)
     p_pb.add_argument("--vendor", required=True)
     p_pb.add_argument("--cert-sha256", required=True)
-    p_pb.add_argument("--download-url", required=True)
+    p_pb.add_argument("--repo", required=True)
 
     args = parser.parse_args(argv)
     if args.cmd == "patch-microg":
-        patch_microg(args.repo_dir, args.vendor)
+        patch_microg(args.repo_dir, args.vendor, args.repo)
     elif args.cmd == "patch-bundles":
-        patch_bundles(args.repo_dir, args.vendor, args.cert_sha256, args.download_url)
+        patch_bundles(args.repo_dir, args.vendor, args.cert_sha256, args.repo)
     return 0
 
 

@@ -278,6 +278,7 @@ object GithubApi {
         for (index in 0 until array.length()) {
             val asset = array.optJSONObject(index) ?: continue
             val fileName = asset.optString("file").ifBlank { asset.optString("name") }
+            if (fileName.lowercase().contains("-noicon-")) continue
             if (!fileName.endsWith(".apk", ignoreCase = true)) continue
 
             val packageName = asset.optString("package").ifBlank {

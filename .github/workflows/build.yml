@@ -54,7 +54,9 @@ jobs:
         run: |
           git clone --depth 1 --branch "${{ steps.mg_tag.outputs.tag }}" \
             https://github.com/MorpheApp/MicroG-RE.git microg-src
-          python3 .github/scripts/patch_vendor.py patch-microg microg-src --vendor "$GMS_VENDOR_ID"
+          python3 .github/scripts/patch_vendor.py patch-microg microg-src \
+            --vendor "$GMS_VENDOR_ID" \
+            --repo "$GITHUB_REPOSITORY"
 
       - name: Build and sign MicroG-RE split APKs
         run: |
@@ -63,31 +65,37 @@ jobs:
           BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           mkdir -p microg-out
 
-          for ABI in arm64-v8a armeabi-v7a; do
-            echo "Building MicroG-RE for $ABI..."
-            (cd microg-src && ./gradlew --no-daemon :play-services-core:assembleDefaultRelease -Pabi="$ABI")
-            UNSIGNED=$(find microg-src/play-services-core/build/outputs/apk/default/release -maxdepth 1 -name "*.apk" -type f | head -1)
-            if [ -z "$UNSIGNED" ]; then
-              echo "::error::No unsigned MicroG-RE APK produced for $ABI"
-              exit 1
+          for VARIANT in icon noicon; do
+            EXTRA_ARGS=""
+            if [ "$VARIANT" = "noicon" ]; then
+              EXTRA_ARGS="-PnoIcon=true"
             fi
-            ALIGNED="microg-out/microg-${TAG}-icon-${ABI}-aligned.apk"
-            SIGNED="microg-out/microg-${TAG}-icon-${ABI}.apk"
-            "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
-            "$BUILD_TOOLS/apksigner" sign \
-              --ks ks-p12.keystore \
-              --ks-pass pass:123456789 \
-              --key-pass pass:123456789 \
-              --ks-key-alias jhc \
-              --out "$SIGNED" "$ALIGNED"
-            rm -f "$ALIGNED" "${SIGNED}.idsig"
+            for ABI in arm64-v8a armeabi-v7a; do
+              echo "Building MicroG-RE (${VARIANT}) for ${ABI}..."
+              (cd microg-src && ./gradlew --no-daemon :play-services-core:assembleDefaultRelease -Pabi="$ABI" $EXTRA_ARGS)
+              UNSIGNED=$(find microg-src/play-services-core/build/outputs/apk/default/release -maxdepth 1 -name "*.apk" -type f | head -1)
+              if [ -z "$UNSIGNED" ]; then
+                echo "::error::No unsigned MicroG-RE APK produced for ${VARIANT} ${ABI}"
+                exit 1
+              fi
+              ALIGNED="microg-out/microg-${TAG}-${VARIANT}-${ABI}-aligned.apk"
+              SIGNED="microg-out/microg-${TAG}-${VARIANT}-${ABI}.apk"
+              "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+              "$BUILD_TOOLS/apksigner" sign \
+                --ks ks-p12.keystore \
+                --ks-pass pass:123456789 \
+                --key-pass pass:123456789 \
+                --ks-key-alias jhc \
+                --out "$SIGNED" "$ALIGNED"
+              rm -f "$ALIGNED" "${SIGNED}.idsig"
 
-            PKG=$("$BUILD_TOOLS/aapt" dump badging "$SIGNED" | grep -oP "package: name='\K[^']+")
-            echo "Verified $SIGNED -> package=$PKG"
-            if [ "$PKG" != "${GMS_VENDOR_ID}.android.gms" ]; then
-              echo "::error::Expected package ${GMS_VENDOR_ID}.android.gms, got $PKG"
-              exit 1
-            fi
+              PKG=$("$BUILD_TOOLS/aapt" dump badging "$SIGNED" | grep -oP "package: name='\K[^']+")
+              echo "Verified $SIGNED -> package=$PKG"
+              if [ "$PKG" != "${GMS_VENDOR_ID}.android.gms" ]; then
+                echo "::error::Expected package ${GMS_VENDOR_ID}.android.gms, got $PKG"
+                exit 1
+              fi
+            done
           done
 
           echo "$TAG" > microg-out/microg-tag.txt
@@ -160,7 +168,7 @@ jobs:
             python3 .github/scripts/patch_vendor.py patch-bundles "$src_dir" \
               --vendor "$GMS_VENDOR_ID" \
               --cert-sha256 "$CERT_SHA256" \
-              --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest"
+              --repo "$GITHUB_REPOSITORY"
 
             (cd "$src_dir" && chmod +x gradlew && ./gradlew :patches:buildAndroid --no-daemon)
 
@@ -359,12 +367,53 @@ jobs:
           echo "${DELIM}" >> "$GITHUB_OUTPUT"
           cp -f build.md build.tmp
 
-      - name: Generate update manifest
+      - name: Generate update manifest and MicroG release metadata
         env:
           TAG: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
         run: |
           python3 .github/scripts/gen_manifest.py build build/manifest.json "$TAG" "$GITHUB_REPOSITORY" \
             || echo "::warning::update manifest generation failed; the updater app will fall back to asset name parsing"
+
+          python3 - "$TAG" "$GITHUB_REPOSITORY" << 'EOF'
+          import datetime
+          import json
+          import sys
+          from pathlib import Path
+
+          release_tag = sys.argv[1]
+          repo = sys.argv[2]
+          build_dir = Path("build")
+          mg_tag = Path("microg-in/microg-tag.txt").read_text(encoding="utf-8").strip()
+
+          assets = []
+          primary_url = ""
+          for apk in sorted(build_dir.glob("microg-*.apk")):
+              url = f"https://github.com/{repo}/releases/download/{release_tag}/{apk.name}"
+              assets.append({
+                  "name": apk.name,
+                  "download_url": url,
+                  "size": apk.stat().st_size,
+              })
+              if "-icon-arm64-v8a" in apk.name:
+                  primary_url = url
+          if not primary_url and assets:
+              primary_url = assets[0]["download_url"]
+
+          payload = {
+              "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+              "description": f"Custom MicroG-RE ({mg_tag}) built for {repo}.",
+              "download_url": primary_url,
+              "version": mg_tag,
+              "assets": assets,
+          }
+          (build_dir / "microg-release.json").write_text(
+              json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"Wrote build/microg-release.json with {len(assets)} MicroG asset(s)")
+          EOF
+
+          cp -f build/manifest.json manifest.tmp 2>/dev/null || true
+          cp -f build/microg-release.json microg-release.tmp 2>/dev/null || true
 
       - name: Upload test artifacts (non-main branch)
         if: ${{ github.ref != 'refs/heads/main' }}
@@ -389,11 +438,13 @@ jobs:
             gh release create "$TAG" ./build/* --title "Release $TAG" --notes "$BODY"
           fi
 
-      - name: Update changelog
+      - name: Update changelog and release metadata
         if: ${{ github.ref == 'refs/heads/main' }}
         run: |
           git checkout -f update || git switch --discard-changes --orphan update
           cp -f build.tmp build.md
+          [ -f manifest.tmp ] && cp -f manifest.tmp manifest.json || true
+          [ -f microg-release.tmp ] && cp -f microg-release.tmp microg-release.json || true
 
       - name: Commit changelog
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -402,6 +453,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add build.md
+          [ -f manifest.json ] && git add manifest.json || true
+          [ -f microg-release.json ] && git add microg-release.json || true
 
           if ! git diff --cached --quiet; then
             git commit -m "Bump version ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}"
