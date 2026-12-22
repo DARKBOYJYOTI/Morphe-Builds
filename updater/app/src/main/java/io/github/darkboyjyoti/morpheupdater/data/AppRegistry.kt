@@ -38,8 +38,8 @@ object AppRegistry {
             color = COLOR_BLUE,
         ),
         KnownApp(
-            packageName = "app.revanced.android.gms",
-            aliases = listOf("app.morphe.android.gms", "com.mgoogle.android.gms"),
+            packageName = "app.dbj.android.gms",
+            aliases = emptyList(),
             displayName = "MicroG-RE",
             assetPrefixes = listOf("microg-", "gmscore-"),
             color = COLOR_GREEN,

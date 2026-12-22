@@ -9,8 +9,190 @@ on:
 
   workflow_dispatch:
 
+env:
+  GMS_VENDOR_ID: app.dbj
+
 jobs:
+  build-microg:
+    name: Build Custom MicroG-RE
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_MICROG_VERSION_WITHOUT_GIT: 1
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve latest MicroG-RE tag
+        id: mg_tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(gh api repos/MorpheApp/MicroG-RE/releases/latest --jq .tag_name)
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not resolve latest MorpheApp/MicroG-RE release tag"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved MicroG-RE tag: $TAG"
+
+      - name: Clone and patch MicroG-RE source
+        run: |
+          git clone --depth 1 --branch "${{ steps.mg_tag.outputs.tag }}" \
+            https://github.com/MorpheApp/MicroG-RE.git microg-src
+          python3 .github/scripts/patch_vendor.py patch-microg microg-src --vendor "$GMS_VENDOR_ID"
+
+      - name: Build and sign MicroG-RE split APKs
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.mg_tag.outputs.tag }}"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          mkdir -p microg-out
+
+          for ABI in arm64-v8a armeabi-v7a; do
+            echo "Building MicroG-RE for $ABI..."
+            (cd microg-src && ./gradlew --no-daemon :play-services-core:assembleDefaultRelease -Pabi="$ABI")
+            UNSIGNED=$(find microg-src/play-services-core/build/outputs/apk/default/release -maxdepth 1 -name "*.apk" -type f | head -1)
+            if [ -z "$UNSIGNED" ]; then
+              echo "::error::No unsigned MicroG-RE APK produced for $ABI"
+              exit 1
+            fi
+            ALIGNED="microg-out/microg-${TAG}-icon-${ABI}-aligned.apk"
+            SIGNED="microg-out/microg-${TAG}-icon-${ABI}.apk"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks ks-p12.keystore \
+              --ks-pass pass:123456789 \
+              --key-pass pass:123456789 \
+              --ks-key-alias jhc \
+              --out "$SIGNED" "$ALIGNED"
+            rm -f "$ALIGNED" "${SIGNED}.idsig"
+
+            PKG=$("$BUILD_TOOLS/aapt" dump badging "$SIGNED" | grep -oP "package: name='\K[^']+")
+            echo "Verified $SIGNED -> package=$PKG"
+            if [ "$PKG" != "${GMS_VENDOR_ID}.android.gms" ]; then
+              echo "::error::Expected package ${GMS_VENDOR_ID}.android.gms, got $PKG"
+              exit 1
+            fi
+          done
+
+          echo "$TAG" > microg-out/microg-tag.txt
+          ls -lh microg-out/
+
+      - name: Upload custom MicroG-RE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-microg
+          path: microg-out/*
+          retention-days: 1
+
+  build-patches:
+    name: Build Custom Patch Bundles
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute signing certificate SHA-256
+        id: cert
+        run: |
+          SHA256=$(keytool -list -v -keystore ks-p12.keystore -storepass 123456789 -alias jhc \
+            | awk '/SHA256:/ {gsub(":", "", $2); print tolower($2); exit}')
+          if [ "${#SHA256}" -ne 64 ]; then
+            echo "::error::Failed to compute 64-hex signing cert SHA-256 (got: $SHA256)"
+            exit 1
+          fi
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "Signing cert SHA-256: $SHA256"
+
+      - name: Build custom morphe-patches and De-Vanced bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          CERT_SHA256: ${{ steps.cert.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p custom-patches
+          : > custom-patches/patches-manifest.txt
+
+          build_bundle() {
+            local repo="$1"
+            local out_subdir="$2"
+            local src_dir="src-${out_subdir}"
+
+            local tag
+            tag=$(gh api "repos/${repo}/releases/latest" --jq .tag_name)
+            if [ -z "$tag" ]; then
+              echo "::error::Could not resolve latest release tag for ${repo}"
+              exit 1
+            fi
+            local ver="${tag#v}"
+            echo "Building ${repo} @ ${tag} for vendor ${GMS_VENDOR_ID}..."
+
+            git clone --depth 1 --branch "$tag" "https://github.com/${repo}.git" "$src_dir"
+            python3 .github/scripts/patch_vendor.py patch-bundles "$src_dir" \
+              --vendor "$GMS_VENDOR_ID" \
+              --cert-sha256 "$CERT_SHA256" \
+              --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest"
+
+            (cd "$src_dir" && chmod +x gradlew && ./gradlew :patches:buildAndroid --no-daemon)
+
+            local built_mpp
+            built_mpp=$(find "${src_dir}/patches/build/libs" -maxdepth 1 -name "*.mpp" -type f | head -1)
+            if [ -z "$built_mpp" ]; then
+              echo "::error::No .mpp bundle produced for ${repo}"
+              ls -la "${src_dir}/patches/build/libs" || true
+              exit 1
+            fi
+
+            mkdir -p "custom-patches/${out_subdir}"
+            cp -f "$built_mpp" "custom-patches/${out_subdir}/patches-${ver}.mpp"
+            echo "Patches: ${repo}/patches-${ver}.mpp  " >> custom-patches/patches-manifest.txt
+            echo "[Changelog](https://github.com/${repo}/releases/tag/${tag})" >> custom-patches/patches-manifest.txt
+            echo "" >> custom-patches/patches-manifest.txt
+            rm -rf "$src_dir"
+          }
+
+          build_bundle "MorpheApp/morphe-patches" "morpheapp-rv"
+          build_bundle "RookieEnough/De-Vanced" "rookieenough-rv"
+          ls -lh custom-patches/*/*
+
+      - name: Upload custom patch bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-patches
+          path: custom-patches
+          retention-days: 1
+
   run:
+    needs: [build-microg, build-patches]
     permissions: write-all
     runs-on: ubuntu-latest
     steps:
@@ -24,6 +206,12 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+
+      - name: Download custom patch bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: custom-patches
+          path: temp
 
       - name: Update config
         id: update_cfg
@@ -53,18 +241,44 @@ jobs:
 
       - name: Build APKs
         if: ${{ !inputs.from_ci || steps.update_cfg.outputs.HAS_PATCH_UPDATES == '1' }}
-        run: if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
+        run: |
+          if [ -f "config.json" ]; then ./build.sh config.json; else ./build.sh config.toml; fi
+          if [ -f "temp/patches-manifest.txt" ]; then
+            echo "" >> build.md
+            cat temp/patches-manifest.txt >> build.md
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: $GITHUB_REPOSITORY
           NEXT_VER_CODE: ${{ steps.next_ver_code.outputs.NEXT_VER_CODE }}
 
-      - name: Fetch official MicroG-RE
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage custom MicroG-RE APKs
         run: |
-          mkdir -p build
-          python3 .github/scripts/microg_re.py fetch build build.md
+          mkdir -p build microg-in
+
+      - name: Download custom MicroG-RE artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: custom-microg
+          path: microg-in
+
+      - name: Record custom MicroG-RE release
+        run: |
+          cp -f microg-in/microg-*.apk build/
+          TAG=$(cat microg-in/microg-tag.txt)
+          python3 - "$TAG" << 'EOF'
+          import sys
+          from pathlib import Path
+
+          tag = sys.argv[1].strip()
+          build_md = Path("build.md")
+          existing = build_md.read_text(encoding="utf-8") if build_md.is_file() else ""
+          lines = [line for line in existing.splitlines() if not line.strip().startswith("MicroG-RE:")]
+          if lines and lines[-1].strip():
+              lines.append("")
+          lines.append(f"MicroG-RE: MorpheApp/MicroG-RE/{tag}")
+          build_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
 
       - name: Carry forward unchanged APKs
         if: ${{ inputs.from_ci && steps.next_ver_code.outputs.PREV_TAG != '0' }}
@@ -185,7 +399,7 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' }}
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add build.md
 
